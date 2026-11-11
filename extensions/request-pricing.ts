@@ -91,7 +91,7 @@ export function requestPricing(pi: ExtensionAPI, rules: PricingRules, onRetire: 
 			if (!lease.isInstalled()) { lease.remove(); leases.delete(key); }
 		}
 		const tryModel = (candidate: TargetModel) => {
-			if (!owns(context) || !rules.covers(candidate) || leases.has(leaseKey(candidate))) return;
+			if (owner !== current || !owns(context) || !rules.covers(candidate) || leases.has(leaseKey(candidate))) return;
 			const request: UsageRequest = {
 				context: current.context,
 				model: candidate,
@@ -99,17 +99,14 @@ export function requestPricing(pi: ExtensionAPI, rules: PricingRules, onRetire: 
 				respond(lease) {
 					if (!lease) return;
 					const key = leaseKey(lease);
-					if (!owns(context) || leases.has(key) || !lease.isInstalled()) { lease.remove(); return; }
+					if (owner !== current || !owns(context) || leases.has(key) || !lease.isInstalled()) { lease.remove(); return; }
 					leases.set(key, lease);
 				},
 			};
 			pi.events.emit(OBSERVE_USAGE, request);
 		};
-		// Cover the selected model first: the companion's ready notification is
-		// synchronous and can precede dispatch. Then cover the host registry's
-		// current catalog snapshot, which a client-first companion has already
-		// populated by the time it says ready. `getAvailable` is the synchronous
-		// extension facade; only the host's underlying refresh is asynchronous.
+		// Cover the selected model first: readiness can precede dispatch.
+		// getAvailable is a synchronous snapshot; only the host's refresh is async.
 		if (model) tryModel(model);
 		// A lease covers only its provider/API pair. Keep trying other APIs even
 		// after one succeeds, and other candidates when a lease fails.
