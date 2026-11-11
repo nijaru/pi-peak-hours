@@ -52,7 +52,7 @@ function leaseKey(target: Pick<TargetModel, "provider" | "api">): string {
 
 /** Usage-only client of the companion's safe shared provider dispatcher. */
 export function requestPricing(pi: ExtensionAPI, rules: PricingRules, onRetire: () => void) {
-	let owner: { context: ExtensionContext; sessionId: string; revision: number; available: readonly TargetModel[] } | undefined;
+	let owner: { context: ExtensionContext; sessionId: string } | undefined;
 	const leases = new Map<string, UsageLease>();
 	let unsubscribeReady: (() => void) | undefined;
 	let unregisterCleanup: (() => void) | undefined;
@@ -83,17 +83,15 @@ export function requestPricing(pi: ExtensionAPI, rules: PricingRules, onRetire: 
 		};
 	}
 
-	async function reconcile(context: ExtensionContext, model = context.model): Promise<void> {
+	function reconcile(context: ExtensionContext, model = context.model): void {
 		if (!owns(context) || !owner) return;
 		const current = owner;
 		current.context = context;
-		const revision = ++current.revision;
-		const live = () => owner === current && current.revision === revision;
 		for (const [key, lease] of leases) {
 			if (!lease.isInstalled()) { lease.remove(); leases.delete(key); }
 		}
 		const tryModel = (candidate: TargetModel) => {
-			if (!live() || !rules.covers(candidate) || leases.has(leaseKey(candidate))) return;
+			if (!owns(context) || !rules.covers(candidate) || leases.has(leaseKey(candidate))) return;
 			const request: UsageRequest = {
 				context: current.context,
 				model: candidate,
@@ -101,44 +99,38 @@ export function requestPricing(pi: ExtensionAPI, rules: PricingRules, onRetire: 
 				respond(lease) {
 					if (!lease) return;
 					const key = leaseKey(lease);
-					if (!live() || leases.has(key) || !lease.isInstalled()) { lease.remove(); return; }
+					if (!owns(context) || leases.has(key) || !lease.isInstalled()) { lease.remove(); return; }
 					leases.set(key, lease);
 				},
 			};
 			pi.events.emit(OBSERVE_USAGE, request);
 		};
-		// Do not await catalog/auth discovery before covering the selected model:
-		// the companion's ready notification is synchronous and can precede dispatch.
+		// Cover the selected model first: the companion's ready notification is
+		// synchronous and can precede dispatch. Then cover the host registry's
+		// current catalog snapshot, which a client-first companion has already
+		// populated by the time it says ready. `getAvailable` is the synchronous
+		// extension facade; only the host's underlying refresh is asynchronous.
 		if (model) tryModel(model);
-		// A source-first start can answer immediately. A client-first start has
-		// already discovered available models by the time the source says ready;
-		// retry those synchronously too, before any auxiliary request can dispatch.
-		for (const candidate of current.available) tryModel(candidate);
-		try {
-			const available = await context.modelRegistry.getAvailable();
-			if (!live()) return;
-			current.available = available;
-			// A lease covers only its provider/API pair. Keep trying other APIs
-			// even after one succeeds, and other candidates when a lease fails.
-			for (const candidate of available) tryModel(candidate);
-		} catch { /* Optional discovery failure leaves foreground fallback usable. */ }
+		// A lease covers only its provider/API pair. Keep trying other APIs even
+		// after one succeeds, and other candidates when a lease fails.
+		for (const candidate of context.modelRegistry.getAvailable()) tryModel(candidate);
 		// Keep acquired leases until retirement, even after schedule removal, so
 		// requests already in flight can finish with their dispatch snapshots.
 	}
 
 	return {
-		async start(context: ExtensionContext): Promise<void> {
+		start(context: ExtensionContext): void {
 			stop();
 			const sessionId = context.sessionManager.getSessionId();
-			owner = { context, sessionId, revision: 0, available: [] };
+			owner = { context, sessionId };
 			unsubscribeReady = pi.events.on(USAGE_OBSERVER_READY, (value) => {
 				const ready = value as { context?: ExtensionContext } | undefined;
-				if (ready?.context && owns(ready.context) && owner) void reconcile(owner.context);
+				if (ready?.context && owner && owns(ready.context)) reconcile(owner.context);
 			});
 			unregisterCleanup = registerSessionResourceCleanup((disposedId) => {
 				if (disposedId === undefined || disposedId === sessionId) stop();
 			});
-			await reconcile(context);
+			reconcile(context);
 		},
 		reconcile,
 		isCurrent: owns,

@@ -591,24 +591,24 @@ export default function peakHours(pi: ExtensionAPI, options: PeakHoursOptions = 
 		ctx.ui.notify(`Peak hours estimate: ${detail}. ${describeSchedule(schedule)}. Costs are not an invoice.`, "info");
 	}
 
-	pi.on("session_start", async (_event, ctx) => {
+	pi.on("session_start", (_event, ctx) => {
 		refresh();
-		await pricing.start(ctx);
+		pricing.start(ctx);
 		if (pricing.isCurrent(ctx)) updateStatus(ctx);
 	});
 
-	pi.on("before_agent_start", async (_event, ctx) => {
-		await pricing.reconcile(ctx);
+	pi.on("before_agent_start", (_event, ctx) => {
+		pricing.reconcile(ctx);
 	});
 
-	pi.on("session_shutdown", async (_event, ctx) => {
+	pi.on("session_shutdown", (_event, ctx) => {
 		pricing.stop();
 		ctx.ui.setStatus(STATUS_KEY, undefined);
 	});
 
-	pi.on("model_select", async (event, ctx) => {
+	pi.on("model_select", (event, ctx) => {
 		refresh();
-		await pricing.reconcile(ctx, event.model);
+		pricing.reconcile(ctx, event.model);
 		if (pricing.isCurrent(ctx)) updateStatus(ctx, event.model);
 	});
 
@@ -678,7 +678,7 @@ export default function peakHours(pi: ExtensionAPI, options: PeakHoursOptions = 
 			const arg = args.trim().toLowerCase();
 			if (!arg || arg === "status") {
 				refresh();
-				await pricing.reconcile(ctx);
+				pricing.reconcile(ctx);
 				if (!pricing.isCurrent(ctx)) return;
 				updateStatus(ctx);
 				notifyStatus(ctx);
@@ -693,7 +693,7 @@ export default function peakHours(pi: ExtensionAPI, options: PeakHoursOptions = 
 				return;
 			}
 			refresh();
-			await pricing.reconcile(ctx);
+			pricing.reconcile(ctx);
 			if (!pricing.isCurrent(ctx)) return;
 			updateStatus(ctx);
 			notifyStatus(ctx);

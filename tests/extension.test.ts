@@ -161,7 +161,7 @@ function assistantMessage(overrides: { provider?: string; model?: string; usage?
 	} as unknown as AssistantMessage;
 }
 
-function harness(path: string, options: { hasUI?: boolean; available?: ModelRate[]; discover?: () => Promise<ModelRate[]> } = {}) {
+function harness(path: string, options: { hasUI?: boolean; available?: ModelRate[] } = {}) {
 	const listeners = new Map<string, Set<(value: unknown) => void>>();
 	const events = {
 		on(channel: string, handler: (value: unknown) => void) {
@@ -196,7 +196,7 @@ function harness(path: string, options: { hasUI?: boolean; available?: ModelRate
 	const sessionId = crypto.randomUUID();
 	const ctx = {
 		sessionManager: { getSessionId: () => sessionId },
-		modelRegistry: { getAvailable: async () => options.discover ? options.discover() : options.available ?? [] },
+		modelRegistry: { getAvailable: () => options.available ?? [] },
 		hasUI: options.hasUI ?? true,
 		ui: {
 			setStatus: (key: string, value?: string) => {
@@ -702,7 +702,7 @@ describe("request-wide pricing client", () => {
 		expect(server.leases).toHaveLength(1);
 	});
 
-	test("client-first readiness covers already discovered auxiliary providers synchronously", async () => {
+	test("client-first readiness covers the current catalog's auxiliary providers synchronously", async () => {
 		const path = configPath();
 		write(path, { schedules: [{ providers: ["deepseek", "fixture"], outside: 0.5 }] });
 		const auxiliary = { ...DEEPSEEK_MODELS["deepseek-flash"], provider: "fixture" };
@@ -714,21 +714,22 @@ describe("request-wide pricing client", () => {
 		expect(server.leases.map((lease) => lease.request.model.provider)).toEqual(["deepseek", "fixture"]);
 	});
 
-	test("disposal during available-model discovery cannot acquire leases or render stale context", async () => {
+	test("installs every discovered lease from the synchronous catalog before session start returns", async () => {
 		const path = configPath();
 		write(path, SURCHARGE);
-		let complete!: (models: ModelRate[]) => void;
-		const h = harness(path, { discover: () => new Promise((resolve) => { complete = resolve; }) });
+		const completions = { ...DEEPSEEK_MODELS["deepseek-flash"], api: "openai-completions" };
+		const responses = { ...completions, id: "responses-model", api: "openai-responses" };
+		const h = harness(path, { available: [completions, responses] });
+		h.select(completions);
 		const server = companion(h);
+		// The handler completes without yielding, so both leases exist before the
+		// session-start event returns to the host.
 		const starting = h.emit("session_start");
-		cleanupSessionResources(h.context.sessionManager.getSessionId());
-		complete([DEEPSEEK]);
+		expect(server.leases.map((lease) => lease.request.model.api)).toEqual([completions.api, responses.api]);
 		await starting;
-		expect(server.requests).toHaveLength(0);
-		expect(h.statuses).toHaveLength(0);
 	});
 
-	test("ignores readiness from another session or registry", async () => {
+	test("ignores readiness from another session, registry, or a stopped owner", async () => {
 		const h = harness(configPath());
 		h.select(DEEPSEEK);
 		await h.emit("session_start");
@@ -737,6 +738,9 @@ describe("request-wide pricing client", () => {
 		h.events.emit(USAGE_OBSERVER_READY, { context: other.context });
 		h.events.emit(USAGE_OBSERVER_READY, { context: { ...h.context, sessionManager: other.context.sessionManager } });
 		h.events.emit(USAGE_OBSERVER_READY, { context: { ...h.context, modelRegistry: other.context.modelRegistry } });
+		expect(server.requests).toHaveLength(0);
+		cleanupSessionResources(h.context.sessionManager.getSessionId());
+		h.events.emit(USAGE_OBSERVER_READY, { context: h.context });
 		expect(server.requests).toHaveLength(0);
 	});
 });
