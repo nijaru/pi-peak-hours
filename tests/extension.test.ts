@@ -98,6 +98,85 @@ test.each([
 	}
 });
 
+const FLASH = DEEPSEEK_MODELS["deepseek-flash"];
+const DEEPSEEK_OVERRIDES = [
+	{ name: "base URL", model: { ...FLASH, baseUrl: "https://gateway.example/deepseek" } },
+	{ name: "API", model: { ...FLASH, api: "anthropic-messages" as const } },
+	{ name: "peak rate", model: { ...FLASH, cost: { ...FLASH.cost, cacheRead: 0.003 } } },
+];
+
+test.each(DEEPSEEK_OVERRIDES)("default ignores a same-ID $name override in the footer and both pricing paths", async ({ model }) => {
+	setSystemTime(new Date("2026-09-15T05:00:00Z"));
+	const path = configPath();
+	// A successful toggle or malformed schedule field is not explicit pricing.
+	write(path, { active: true, outside: "0.5" });
+	const h = harness(path, { available: [FLASH] });
+	h.select(model);
+	const server = companion(h);
+	await h.emit("session_start");
+	expect(server.requests.map((request) => request.model)).toEqual([FLASH]);
+	expect(h.status()).toBeUndefined();
+	await h.command("status");
+	expect(h.notes.at(-1)).toContain(`not applied to deepseek/${model.id}`);
+
+	const message = assistantMessage({ api: model.api, usage: {
+		cacheRead: 1_000_000,
+		cost: { ...model.cost, total: model.cost.input + model.cost.output + model.cost.cacheRead },
+	} });
+	const original = structuredClone(message);
+	expect(await h.emit("message_end", { message })).toBeUndefined();
+	server.leases[0]!.request.priceFor({ provider: model.provider, id: model.id })(message.timestamp, message.usage);
+	expect(await h.emit("message_end", { message })).toBeUndefined();
+	expect(message).toEqual(original);
+
+	// The same lease can observe an actual target different from the currently
+	// selected model. A verified no-op must not be overwritten by fallback.
+	h.select(FLASH);
+	server.leases[0]!.request.priceFor(model)(message.timestamp, message.usage);
+	expect(await h.emit("message_end", { message })).toBeUndefined();
+	expect(message).toEqual(original);
+});
+
+test("legacy key-only dispatch leaves eligible stock foreground usage for fallback", async () => {
+	setSystemTime(new Date("2026-09-15T05:00:00Z"));
+	const h = harness(configPath());
+	h.select(FLASH);
+	const server = companion(h);
+	await h.emit("session_start");
+	const message = assistantMessage({ usage: { cost: { ...FLASH.cost, total: 0, totalFromProvider: true } } });
+	server.leases[0]!.request.priceFor({ provider: "deepseek", id: FLASH.id })(message.timestamp, message.usage);
+	expect(message.usage.cost.input).toBe(0.3);
+	const replacement = await h.emit<{ message: AssistantMessage }>("message_end", { message });
+	expect(replacement?.message.usage.cost).toMatchObject({ input: 0.15, total: 0, totalFromProvider: true });
+});
+
+test("a dispatch carrying the stock route and rate card gets the default before message_end", async () => {
+	setSystemTime(new Date("2026-09-15T05:00:00Z"));
+	const h = harness(configPath());
+	h.select(FLASH);
+	const server = companion(h);
+	await h.emit("session_start");
+	const message = assistantMessage({ usage: { cost: { ...FLASH.cost, total: 0.23, totalFromProvider: true } } });
+	server.leases[0]!.request.priceFor(FLASH)(message.timestamp, message.usage);
+	expect(message.usage.cost).toMatchObject({ input: 0.15, total: 0.23, totalFromProvider: true });
+	expect(await h.emit("message_end", { message })).toBeUndefined();
+});
+
+test("an explicit flat schedule can price a DeepSeek endpoint and rate override", async () => {
+	setSystemTime(new Date("2026-09-15T05:00:00Z"));
+	const path = configPath();
+	write(path, { outside: 0.8 });
+	const h = harness(path);
+	h.select({ ...FLASH, baseUrl: "https://gateway.example/deepseek", cost: RATES });
+	const server = companion(h);
+	await h.emit("session_start");
+	const message = assistantMessage();
+	server.leases[0]!.request.priceFor({ provider: "deepseek", id: FLASH.id })(message.timestamp, message.usage);
+	expect(message.usage.cost.total).toBeCloseTo(0.6);
+	expect(await h.emit("message_end", { message })).toBeUndefined();
+	expect(h.status()).toBe(`· ${STATUS_OFF_PEAK} $0.12/$0.48${RATE_UNIT}`);
+});
+
 test("an explicit reseller schedule still corrects costs", async () => {
 	const path = configPath();
 	write(path, { schedules: [{ providers: ["openrouter"], models: ["deepseek/deepseek-v4.1-flash"], outside: 0.8 }] });
@@ -143,9 +222,10 @@ function configPath(): string {
 	return join(dir, "pi-peak-hours.json");
 }
 
-function assistantMessage(overrides: { provider?: string; model?: string; usage?: Partial<AssistantMessage["usage"]> } = {}): AssistantMessage {
+function assistantMessage(overrides: { provider?: string; model?: string; api?: string; usage?: Partial<AssistantMessage["usage"]> } = {}): AssistantMessage {
 	return {
 		role: "assistant",
+		api: overrides.api ?? "openai-completions",
 		provider: overrides.provider ?? "deepseek",
 		model: overrides.model ?? "deepseek-flash",
 		timestamp: Date.now(),
@@ -485,21 +565,21 @@ describe("peak hours handlers", () => {
 		const original = "{not json";
 		writeFileSync(path, original, "utf8");
 		const h = harness(path);
-		h.select(DEEPSEEK);
+		h.select(FLASH);
 		// Wednesday 05:00 UTC is outside the stock DeepSeek windows, so the
 		// fallback schedule's ×0.5 is deterministic.
 		setSystemTime(new Date("2026-09-16T05:00:00Z"));
 		await h.emit("session_start");
 
-		const message = assistantMessage();
+		const message = assistantMessage({ usage: { cost: { ...FLASH.cost, cacheRead: 0, total: 1.5 } } });
 		const result = await h.emit<{ message: AssistantMessage }>("message_end", { message });
-		expect(result?.message.usage.cost.total).toBeCloseTo(0.375, 12);
-		expect(h.status()).toBe(`· ${STATUS_OFF_PEAK} $0.075/$0.3${RATE_UNIT}`);
+		expect(result?.message.usage.cost.total).toBeCloseTo(0.75, 12);
+		expect(h.status()).toBe(`· ${STATUS_OFF_PEAK} $0.15/$0.6${RATE_UNIT}`);
 		await h.command("off");
 		expect(readFileSync(path, "utf8")).toBe(original);
 		expect(h.notes.at(-1)).toMatch(/failed to save configuration/);
 		expect(h.noteTypes.at(-1)).toBe("error");
-		expect(h.status()).toBe(`· ${STATUS_OFF_PEAK} $0.075/$0.3${RATE_UNIT}`);
+		expect(h.status()).toBe(`· ${STATUS_OFF_PEAK} $0.15/$0.6${RATE_UNIT}`);
 	});
 
 	test("a failed toggle save reports failure and keeps the previous setting", async () => {

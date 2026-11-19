@@ -40,10 +40,8 @@
  * - A schedule declares the multiplier INSIDE its windows and `outside` for
  *   every other hour. Which side pi's recorded rate sits on is not assumed:
  *   encode it in the config, and only the difference is applied. Only DeepSeek
- *   direct has a built-in schedule: reseller routes are priced per key at flat
- *   rates with no time-of-day billing (OpenRouter's DeepSeek routes publish no
- *   `pricing.overrides`), so a default multiplier would corrupt their cost
- *   instead of correcting it.
+ *   direct has a built-in schedule, limited to the known route and peak rates.
+ *   Reseller routes and custom rates require explicit schedules.
  * - A message is never scaled twice. Retries and overflow recovery can deliver
  *   the same message object again, so adjustments are guarded by identity.
  * - Scale catalog cost fields and recompute estimated totals; preserve
@@ -61,7 +59,7 @@
 import { getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { applyMultiplier, handledUsage, requestPricing } from "./request-pricing.ts";
+import { applyMultiplier, handledUsage, requestPricing, type PricingTarget } from "./request-pricing.ts";
 
 export { applyMultiplier } from "./request-pricing.ts";
 
@@ -100,6 +98,7 @@ export interface Schedule {
 	days: number[];
 	providers: string[];
 	models: string[];
+	stockDeepSeek?: true;
 }
 
 /** Everything a single schedule accepts. */
@@ -120,6 +119,13 @@ export interface ConfigFile extends ScheduleConfig {
 
 export const DAY_NAMES = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"] as const;
 
+// Published direct peak cards verified against Pi 1.5.2. Pin them rather than
+// assuming that a future bundled catalog still records these models at peak.
+const DEEPSEEK_PEAK_RATES: ReadonlyMap<string, RateCard> = new Map([
+	["deepseek-flash", { input: 0.3, output: 1.2, cacheRead: 0.006, cacheWrite: 0 }],
+	["deepseek-v4-pro", { input: 1.32, output: 3.96, cacheRead: 0.044, cacheWrite: 0 }],
+]);
+
 /** Stock Pi rates DeepSeek direct at peak; halve those rates outside its weekday windows. */
 export const DEFAULT_SCHEDULE: Schedule = {
 	multiplier: 1,
@@ -131,6 +137,7 @@ export const DEFAULT_SCHEDULE: Schedule = {
 	days: [1, 2, 3, 4, 5],
 	providers: ["deepseek"],
 	models: ["*"],
+	stockDeepSeek: true,
 };
 
 /**
@@ -222,14 +229,25 @@ function parseStringList(value: unknown): string[] | undefined {
 
 /** Overlay a parsed config onto `base`. Invalid fields keep the base value. */
 export function resolveSchedule(config: ScheduleConfig, base: Schedule = DEFAULT_SCHEDULE): Schedule {
+	const multiplier = parseMultiplier(config.multiplier);
+	const outside = parseMultiplier(config.outside);
+	const windows = parseWindows(config.windows);
+	const days = parseDays(config.days);
+	const providers = parseStringList(config.providers);
+	const models = parseStringList(config.models);
+	// Valid schedule fields opt into explicit pricing; toggle-only and malformed
+	// fields must not broaden the stock schedule.
+	const stockDeepSeek = base.stockDeepSeek &&
+		[multiplier, outside, windows, days, providers, models].every((value) => value === undefined);
 	return {
-		multiplier: parseMultiplier(config.multiplier) ?? base.multiplier,
-		outside: parseMultiplier(config.outside) ?? base.outside,
+		multiplier: multiplier ?? base.multiplier,
+		outside: outside ?? base.outside,
 		// Copied, so a resolved schedule never aliases an exported default.
-		windows: parseWindows(config.windows) ?? base.windows.map((window) => ({ ...window })),
-		days: parseDays(config.days) ?? [...base.days],
-		providers: parseStringList(config.providers) ?? [...base.providers],
-		models: parseStringList(config.models) ?? [...base.models],
+		windows: windows ?? base.windows.map((window) => ({ ...window })),
+		days: days ?? [...base.days],
+		providers: providers ?? [...base.providers],
+		models: models ?? [...base.models],
+		...(stockDeepSeek ? { stockDeepSeek: true } : {}),
 	};
 }
 
@@ -339,12 +357,6 @@ export function matchesSchedule(schedule: Schedule, provider: string, model: str
 	);
 }
 
-/** The provider/model pair a request belongs to, as pi reports it. */
-export interface ModelKey {
-	provider: string;
-	id: string;
-}
-
 /** Per-million-token rates, in the shape pi records them. */
 export interface RateCard {
 	input: number;
@@ -354,13 +366,23 @@ export interface RateCard {
 }
 
 /** A selected model with the rates pi would charge it at, which the schedule scales. */
-export interface ModelRate extends ModelKey {
+export interface ModelRate extends PricingTarget {
 	cost: RateCard;
 }
 
-/** The first schedule covering a provider/model pair. */
-export function scheduleFor(schedules: Schedule[], provider: string, model: string): Schedule | undefined {
-	return schedules.find((schedule) => matchesSchedule(schedule, provider, model));
+function isStockDeepSeek(model: PricingTarget): boolean {
+	if (model.provider !== "deepseek" || model.api !== "openai-completions" ||
+		model.baseUrl?.replace(/\/+$/, "") !== "https://api.deepseek.com") return false;
+	const peak = DEEPSEEK_PEAK_RATES.get(model.id);
+	const cost = model.cost;
+	return peak !== undefined && cost !== undefined && cost.input === peak.input && cost.output === peak.output &&
+		cost.cacheRead === peak.cacheRead && cost.cacheWrite === peak.cacheWrite;
+}
+
+/** The first schedule covering a model. Only the built-in schedule requires route and rate metadata. */
+export function scheduleFor(schedules: Schedule[], model: PricingTarget): Schedule | undefined {
+	return schedules.find((schedule) => matchesSchedule(schedule, model.provider, model.id) &&
+		(!schedule.stockDeepSeek || isStockDeepSeek(model)));
 }
 
 /** Whether the rate in force costs more (`peak`), less (`off-peak`), or the same (`none`). */
@@ -407,7 +429,7 @@ export function statusIndicator(
 	now: Date = new Date(),
 ): string | undefined {
 	if (!active || !model) return undefined;
-	const schedule = scheduleFor(schedules, model.provider, model.id);
+	const schedule = scheduleFor(schedules, model);
 	if (!schedule) return undefined;
 
 	const rate = describeRate(model.cost, multiplierAt(now, schedule));
@@ -511,11 +533,15 @@ export default function peakHours(pi: ExtensionAPI, options: PeakHoursOptions = 
 	const adjusted = adjustedMessages();
 	let timer: ReturnType<typeof setTimeout> | undefined;
 	const pricing = requestPricing(pi, {
-		covers: (model) => scheduleFor(schedules, model.provider, model.id) !== undefined,
+		covers: (model) => scheduleFor(schedules, model) !== undefined,
 		snapshot(model) {
-			// Refresh replaces schedules rather than mutating them. Capturing this
-			// resolved schedule and toggle freezes the decision for this request.
-			const schedule = active ? scheduleFor(schedules, model.provider, model.id) : undefined;
+			// A key-only companion cannot attest to the dispatch route or rate.
+			// Leave eligible foreground usage for message_end, not a registry guess.
+			if (active && (!model.api || model.baseUrl === undefined || !model.cost) &&
+				schedules.some((schedule) => schedule.stockDeepSeek && model.provider === "deepseek" &&
+					DEEPSEEK_PEAK_RATES.has(model.id))) return undefined;
+			// Capture the resolved schedule and toggle for this request.
+			const schedule = active ? scheduleFor(schedules, model) : undefined;
 			return (timestamp) => schedule ? multiplierAt(new Date(timestamp), schedule) : 1;
 		},
 	}, disarm);
@@ -544,7 +570,7 @@ export default function peakHours(pi: ExtensionAPI, options: PeakHoursOptions = 
 		disarm();
 		// Nothing to keep fresh, or no footer to keep fresh in.
 		if (status === undefined || !ctx.hasUI || !model) return;
-		const schedule = scheduleFor(schedules, model.provider, model.id);
+		const schedule = scheduleFor(schedules, model);
 		if (!schedule) return;
 
 		const next = nextTransitionAt(now, schedule);
@@ -577,7 +603,7 @@ export default function peakHours(pi: ExtensionAPI, options: PeakHoursOptions = 
 			ctx.ui.notify(`Peak hours: no model selected. ${describeAll(schedules)}`, "info");
 			return;
 		}
-		const schedule = scheduleFor(schedules, model.provider, model.id);
+		const schedule = scheduleFor(schedules, model);
 		if (!schedule) {
 			ctx.ui.notify(`Peak hours: not applied to ${model.provider}/${model.id}. ${describeAll(schedules)}`, "info");
 			return;
@@ -637,7 +663,13 @@ export default function peakHours(pi: ExtensionAPI, options: PeakHoursOptions = 
 			updateStatus(ctx);
 			return;
 		}
-		const schedule = scheduleFor(schedules, message.provider, message.model);
+		// Assistant messages don't include a route or rate card. Use the selected
+		// foreground model only when its request identity agrees; never infer
+		// stock pricing from a virtual model's physical response or just an ID.
+		const selected = ctx.model;
+		const target = selected && selected.provider === message.provider && selected.id === message.model &&
+			selected.api === message.api ? selected : { provider: message.provider, id: message.model };
+		const schedule = scheduleFor(schedules, target);
 		if (!schedule) {
 			updateStatus(ctx);
 			return;

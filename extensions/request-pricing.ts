@@ -4,7 +4,10 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 export const OBSERVE_USAGE = "pi-provider-compaction:observe-usage";
 export const USAGE_OBSERVER_READY = "pi-provider-compaction:usage-observer-ready";
 type TargetModel = NonNullable<ExtensionContext["model"]>;
-type ModelKey = Pick<TargetModel, "provider" | "id">;
+// The current companion sends only provider/id. Accept dispatch metadata if
+// supplied, but never reconstruct it from the model that installed the lease.
+export type PricingTarget = { provider: string; id: string; api?: string } &
+	Partial<Pick<TargetModel, "baseUrl" | "cost">>;
 
 export interface UsageLease {
 	provider: string;
@@ -16,7 +19,7 @@ export interface UsageLease {
 export interface UsageRequest {
 	context: ExtensionContext;
 	model: TargetModel;
-	priceFor(model: ModelKey): (timestamp: number, usage: Usage) => void;
+	priceFor(model: PricingTarget): (timestamp: number, usage: Usage) => void;
 	respond(lease: UsageLease | undefined): void;
 	handled?: boolean;
 }
@@ -41,9 +44,9 @@ export function applyMultiplier(cost: Usage["cost"], multiplier: number): Usage[
 }
 
 interface PricingRules {
-	covers(model: ModelKey): boolean;
-	/** Called at dispatch; return a timestamp selector with no mutable config. */
-	snapshot(model: ModelKey): (timestamp: number) => number;
+	covers(model: PricingTarget): boolean;
+	/** Capture the decision at dispatch, or leave usage to foreground fallback. */
+	snapshot(model: PricingTarget): ((timestamp: number) => number) | undefined;
 }
 
 function leaseKey(target: Pick<TargetModel, "provider" | "api">): string {
@@ -73,9 +76,10 @@ export function requestPricing(pi: ExtensionAPI, rules: PricingRules, onRetire: 
 		onRetire();
 	}
 
-	function priceFor(model: ModelKey): (timestamp: number, usage: Usage) => void {
+	function priceFor(model: PricingTarget): (timestamp: number, usage: Usage) => void {
 		const selectMultiplier = rules.snapshot(model);
 		return (timestamp, usage) => {
+			if (!selectMultiplier) return;
 			if (handledUsage.has(usage)) return;
 			handledUsage.add(usage);
 			const multiplier = selectMultiplier(timestamp);

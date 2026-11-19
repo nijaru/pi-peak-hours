@@ -3,6 +3,7 @@ import * as fs from "node:fs";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { DEEPSEEK_MODELS } from "@earendil-works/pi-ai/providers/deepseek.models";
 
 import {
 	applyMultiplier,
@@ -114,10 +115,12 @@ describe("resolveSchedules", () => {
 	test("defaults cover only direct DeepSeek", () => {
 		const defaults = resolveSchedules({});
 		expect(defaults).toEqual([DEFAULT_SCHEDULE]);
-		expect(scheduleFor(defaults, "deepseek", "deepseek-flash")).toBeDefined();
-		expect(scheduleFor(defaults, "openrouter", "deepseek/deepseek-v4.1-flash")).toBeUndefined();
-		expect(scheduleFor(defaults, "openrouter", "deepseek/deepseek-v4.1-flash:batch")).toBeUndefined();
-		expect(scheduleFor(defaults, "openrouter", "deepseek/deepseek-v4-flash")).toBeUndefined();
+		const flash = DEEPSEEK_MODELS["deepseek-flash"];
+		expect(scheduleFor(defaults, flash)).toBeDefined();
+		expect(scheduleFor(defaults, { ...flash, id: "deepseek-new" })).toBeUndefined();
+		for (const id of ["deepseek/deepseek-v4.1-flash", "deepseek/deepseek-v4.1-flash:batch", "deepseek/deepseek-v4-flash"]) {
+			expect(scheduleFor(defaults, { provider: "openrouter", id })).toBeUndefined();
+		}
 	});
 
 	test("an explicit list replaces the default and does not inherit it", () => {
@@ -135,7 +138,7 @@ describe("resolveSchedules", () => {
 
 		expect(schedules).toHaveLength(1);
 		expect(schedules[0]?.multiplier).toBe(3);
-		expect(scheduleFor(schedules, "openrouter", "deepseek/deepseek-v4.1-flash")).toBeUndefined();
+		expect(scheduleFor(schedules, { provider: "openrouter", id: "deepseek/deepseek-v4.1-flash" })).toBeUndefined();
 	});
 
 	test("an empty or malformed list falls back to the flat config", () => {
@@ -160,9 +163,9 @@ describe("resolveSchedules", () => {
 			],
 		});
 
-		expect(scheduleFor(schedules, "zai", "glm-5.3")?.outside).toBe(0.5);
-		expect(scheduleFor(schedules, "openrouter", "deepseek/v4")?.multiplier).toBe(2);
-		expect(scheduleFor(schedules, "deepseek", "deepseek-flash")).toBeUndefined();
+		expect(scheduleFor(schedules, { provider: "zai", id: "glm-5.3" })?.outside).toBe(0.5);
+		expect(scheduleFor(schedules, { provider: "openrouter", id: "deepseek/v4" })?.multiplier).toBe(2);
+		expect(scheduleFor(schedules, DEEPSEEK_MODELS["deepseek-flash"])).toBeUndefined();
 	});
 });
 
@@ -328,7 +331,7 @@ describe("schedule matching", () => {
 describe("statusIndicator", () => {
 	// Pi 1.2 records the current direct model at its published peak rate.
 	const cost = { input: 0.3, output: 1.2, cacheRead: 0.006, cacheWrite: 0 };
-	const deepseek = { provider: "deepseek", id: "deepseek-flash", cost };
+	const deepseek = DEEPSEEK_MODELS["deepseek-flash"];
 	const other = { provider: "openai-codex", id: "gpt-6-astra", cost };
 
 	test("quotes the rate in force, prefixed when it differs from the recorded one", () => {
