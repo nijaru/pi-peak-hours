@@ -586,6 +586,7 @@ export default function peakHours(pi: ExtensionAPI, options: PeakHoursOptions = 
 	}
 
 	function updateStatus(ctx: ExtensionContext, model: ModelRate | undefined = ctx.model): void {
+		if (!pricing.isCurrent(ctx)) return;
 		const now = new Date();
 		const status = statusIndicator(schedules, active, model, now);
 		ctx.ui.setStatus(STATUS_KEY, status);
@@ -620,7 +621,7 @@ export default function peakHours(pi: ExtensionAPI, options: PeakHoursOptions = 
 	pi.on("session_start", (_event, ctx) => {
 		refresh();
 		pricing.start(ctx);
-		if (pricing.isCurrent(ctx)) updateStatus(ctx);
+		updateStatus(ctx);
 	});
 
 	pi.on("before_agent_start", (_event, ctx) => {
@@ -635,7 +636,7 @@ export default function peakHours(pi: ExtensionAPI, options: PeakHoursOptions = 
 	pi.on("model_select", (event, ctx) => {
 		refresh();
 		pricing.reconcile(ctx, event.model);
-		if (pricing.isCurrent(ctx)) updateStatus(ctx, event.model);
+		updateStatus(ctx, event.model);
 	});
 
 	// The window boundary can pass between messages, and the footer quotes a price
@@ -645,6 +646,7 @@ export default function peakHours(pi: ExtensionAPI, options: PeakHoursOptions = 
 	});
 
 	pi.on("message_end", async (event, ctx) => {
+		if (!pricing.isCurrent(ctx)) return;
 		const message = event.message;
 		if (message.role !== "assistant") return;
 		if (adjusted.has(message)) return;

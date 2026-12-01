@@ -901,6 +901,10 @@ describe("window boundary timer", () => {
 			await h.command("on");
 			expect(timers.armed()).toHaveLength(1);
 			await h.emit("session_shutdown");
+			const writes = h.statuses.length;
+			await h.emit("turn_start");
+			await h.emit("message_end", { message: assistantMessage() });
+			expect(h.statuses).toHaveLength(writes);
 			expect(timers.armed()).toHaveLength(0);
 		} finally {
 			timers.restore();
