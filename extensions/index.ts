@@ -117,7 +117,8 @@ export interface ConfigFile extends ScheduleConfig {
 	schedules?: ScheduleConfig[];
 }
 
-export const DAY_NAMES = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"] as const;
+const WEEKDAYS = ["sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday"];
+export const DAY_NAMES = WEEKDAYS.map(day => day.slice(0, 3));
 
 // Published direct peak cards verified against Pi 1.5.2. Pin them rather than
 // assuming that a future bundled catalog still records these models at peak.
@@ -179,7 +180,8 @@ export function parseClock(value: unknown): number | undefined {
 export function parseDay(value: unknown): number | undefined {
 	if (typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 6) return value;
 	if (typeof value === "string") {
-		const index = DAY_NAMES.indexOf(value.trim().toLowerCase().slice(0, 3) as (typeof DAY_NAMES)[number]);
+		const name = value.trim().toLowerCase();
+		const index = (name.length === 3 ? DAY_NAMES : WEEKDAYS).indexOf(name);
 		if (index >= 0) return index;
 	}
 	return undefined;

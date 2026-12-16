@@ -58,6 +58,8 @@ describe("parseDay", () => {
 
 	test("rejects unknown days", () => {
 		expect(parseDay("funday")).toBeUndefined();
+		expect(parseDay("money")).toBeUndefined();
+		expect(resolveSchedule({ days: ["mon", "money"] })).toEqual(DEFAULT_SCHEDULE);
 		expect(parseDay(7)).toBeUndefined();
 	});
 });
