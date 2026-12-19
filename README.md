@@ -1,16 +1,8 @@
 # pi-peak-hours
 
-Estimate time-of-day pricing from pi's recorded cost, and show the current estimated rate in the footer.
+Adjust Pi’s cost estimates for time-of-day pricing. The footer shows the current input and output rates per million tokens. Run `/peak-hours` to see which schedule applies.
 
-DeepSeek is the current example. Its peak windows are `01:00–04:00` and `06:00–10:00` UTC, Monday to Friday, and off-peak is half the peak rate. pi has no notion of time-of-day pricing: `usage.cost` is computed once from the model's flat rates when usage is finalized, so a session is over- or understated by up to 2x depending on which side of the schedule the recorded rate sits.
-
-The default covers `deepseek-flash` and `deepseek-v4-pro` on the stock DeepSeek API (`https://api.deepseek.com`, `openai-completions`) only when all four model rates match the published **peak** card. Correction is ×1 inside the windows and ×0.5 outside. A custom endpoint or rate card needs an explicit schedule. OpenRouter prices can vary by key; don't assume a reseller passes through DeepSeek's direct pricing or discounts.
-
-With a compatible [pi-provider-compaction](https://github.com/nijaru/pi-provider-compaction) companion loaded, this extension scales existing `usage.cost` before request completion reaches stream consumers or cache observers. It covers observed foreground requests, compaction, branch summaries, and cache warming for scheduled providers. Without the companion, it still corrects finalized foreground assistant messages through `message_end`; auxiliary usage stays unchanged. Both paths preserve token counts and existing cost corrections such as `/fast`.
-
-The status line quotes the selected model's scheduled catalog estimate — `· $0.30/$1.20/M` during a peak window, `· ▼ off-peak $0.15/$0.60/M` off it. `▲ peak` or `▼ off-peak` marks a rate above or below pi's recorded rate. With stock peak-base prices, peak has no indicator and off-peak is marked as a discount. `/peak-hours status` names the schedule.
-
-The footer describes the current hour, not a particular request: a request invoked before a boundary uses its invocation timestamp even after the footer moves to the new hour. Request-specific corrections can also differ from the quoted catalog rate. Stale base prices remain stale; this extension applies a multiplier, not a price lookup. All costs are estimates, not invoices: server arrival times and Chinese public holidays are not modeled.
+By default, the extension discounts `deepseek-flash` and `deepseek-v4-pro` by 50% outside DeepSeek’s weekday peak hours (01:00–04:00 and 06:00–10:00 UTC). It only applies this discount on the direct DeepSeek API (`https://api.deepseek.com`, `openai-completions`) when all four model prices match the published peak rates. For other providers, resellers, or custom prices, [configure a schedule](#configuration).
 
 ## Install
 
@@ -19,6 +11,8 @@ pi install npm:@nijaru/pi-peak-hours
 ```
 
 For a manual install, copy both files from `extensions/` into `~/.pi/agent/extensions/peak-hours/`, keeping `index.ts` and `request-pricing.ts` together.
+
+By itself, the extension adjusts finalized foreground assistant messages. Install [pi-provider-compaction](https://github.com/nijaru/pi-provider-compaction) to also adjust observed compaction, branch summary, and cache warming requests before Pi records their costs. Both paths preserve token counts and other cost adjustments such as `/fast`.
 
 Request-wide pricing requires a companion that supports the `pi-provider-compaction:observe-usage` event. For the built-in schedule, the companion must also pass the dispatched model's API, base URL, and rate card. A companion that sends only provider and model ID still supports explicit schedules; the built-in schedule falls back to foreground `message_end` and requires the message to match the selected model.
 
@@ -31,7 +25,9 @@ Request-wide pricing requires a companion that supports the `pi-provider-compact
 
 `/peak-hours status` also reloads the configuration. When the companion can decide pricing at dispatch, in-flight requests keep that decision. Foreground fallback uses the configuration at `message_end`.
 
-The footer status is a separate line under the stats bar. It shows the model's current rate while a schedule covers it, and clears when correction is off, no schedule applies, or pi records no cost for the model. It re-evaluates on model switch, on every turn, and when a message is finalized — and it arms a timer for the next instant the rate it quotes actually changes, so a session sitting idle across 04:00 UTC flips to the new rate on time instead of at its next turn.
+With DeepSeek’s peak prices as the base, the footer changes from `· $0.30/$1.20/M` to `· ▼ off-peak $0.15/$0.60/M` at the end of a peak window. Arrows mark rates above (▲) or below (▼) the base. The footer updates even when Pi is idle and disappears when pricing is off, no schedule matches, or Pi records no cost.
+
+The footer shows the current rate. Each request uses the rate at invocation, even if it finishes after the rate changes. Estimates use Pi’s model prices, not a live price lookup, and don’t account for server arrival times or Chinese public holidays.
 
 ## Configuration
 
