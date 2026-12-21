@@ -223,20 +223,22 @@ export function parseMultiplier(value: unknown): number | undefined {
 	return value;
 }
 
-function parseStringList(value: unknown): string[] | undefined {
-	if (!Array.isArray(value)) return undefined;
+/** Only omitted targets inherit. A malformed filter must match nothing, never "*". */
+function parseTargets(value: unknown): string[] | undefined {
+	if (value === undefined) return undefined;
+	if (!Array.isArray(value)) return [];
 	const items = value.filter((item): item is string => typeof item === "string" && item.trim() !== "");
-	return items.length === value.length ? items.map((item) => item.trim()) : undefined;
+	return items.length === value.length ? items.map((item) => item.trim()) : [];
 }
 
-/** Overlay a parsed config onto `base`. Invalid fields keep the base value. */
+/** Overlay a parsed config onto `base`. Invalid non-target fields keep the base value. */
 export function resolveSchedule(config: ScheduleConfig, base: Schedule = DEFAULT_SCHEDULE): Schedule {
 	const multiplier = parseMultiplier(config.multiplier);
 	const outside = parseMultiplier(config.outside);
 	const windows = parseWindows(config.windows);
 	const days = parseDays(config.days);
-	const providers = parseStringList(config.providers);
-	const models = parseStringList(config.models);
+	const providers = parseTargets(config.providers);
+	const models = parseTargets(config.models);
 	// Valid schedule fields opt into explicit pricing; toggle-only and malformed
 	// fields must not broaden the stock schedule.
 	const stockDeepSeek = base.stockDeepSeek &&

@@ -65,7 +65,7 @@ Times are **UTC**. `days` accepts names or `0`–`6` (`0` is Sunday). `providers
 
 ### Other providers
 
-A `schedules` list replaces the built-in schedule with one entry per service. Each entry starts from a clean slate rather than inheriting DeepSeek's windows.
+A `schedules` list replaces the built-in schedule with one entry per service. Each entry starts from a clean slate rather than inheriting DeepSeek's windows. Omitted `providers` or `models` match everything in a list entry. In either config format, an empty or malformed filter matches nothing. Use an array of nonblank strings.
 
 **Z.ai coding plan** — the standard credit rate during the weekday peak window, half of it everywhere else (docs.z.ai/devpack). This is inverted relative to DeepSeek: `06:00–10:00` UTC Monday–Friday is the *expensive* side, so the windows match and the multiplier lands below 1.
 

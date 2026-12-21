@@ -135,6 +135,19 @@ describe("resolveSchedules", () => {
 		expect(zai?.windows).toEqual([]);
 	});
 
+	test("malformed targets never inherit broad filters in flat or listed schedules", () => {
+		const target = { provider: "deepseek", id: "custom" };
+		for (const field of ["providers", "models"]) {
+			for (const value of [null, "*", [], ["*", 1], ["*", " "]]) {
+				const entry = { [field]: value, outside: 0.5 };
+				expect(scheduleFor(resolveSchedules(entry), target)).toBeUndefined();
+				expect(scheduleFor(resolveSchedules({ schedules: [entry] }), target)).toBeUndefined();
+				const fallback = { providers: ["deepseek"], outside: 0.8 };
+				expect(scheduleFor(resolveSchedules({ schedules: [entry, fallback] }), target)?.outside).toBe(0.8);
+			}
+		}
+	});
+
 	test("a flat config overlays the direct schedule", () => {
 		const schedules = resolveSchedules({ providers: ["deepseek"], multiplier: 3 });
 
