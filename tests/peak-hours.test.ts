@@ -443,6 +443,32 @@ describe("config files", () => {
 		expect(written).toEqual({ active: false, multiplier: 3, future: { keep: true } });
 	});
 
+	test("updates a linked config without replacing the link or a missing target", () => {
+		const dir = temporaryDirectory();
+		const path = join(dir, "config.json");
+		const target = join(dir, "source.json");
+		fs.symlinkSync(target, path);
+		expect(writeActive(path, false)).toBe(false);
+		writeFileSync(target, "{}");
+		expect(writeActive(path, false)).toBe(true);
+		expect(fs.readlinkSync(path)).toBe(target);
+		expect(JSON.parse(readFileSync(target, "utf8"))).toEqual({ active: false });
+	});
+
+	test("failed replacement leaves the original file and no staging files", () => {
+		const dir = temporaryDirectory();
+		const path = join(dir, "config.json");
+		writeFileSync(path, "{}");
+		const rename = spyOn(fs, "renameSync").mockImplementation(() => { throw new Error("rename failed"); });
+		try {
+			expect(writeActive(path, false)).toBe(false);
+		} finally {
+			rename.mockRestore();
+		}
+		expect(readFileSync(path, "utf8")).toBe("{}");
+		expect(fs.readdirSync(dir)).toEqual(["config.json"]);
+	});
+
 	test("creates a missing config when the toggle has somewhere safe to write", () => {
 		const dir = temporaryDirectory();
 		const path = join(dir, "pi-peak-hours.json");

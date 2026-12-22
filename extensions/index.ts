@@ -57,7 +57,8 @@
  */
 
 import { getAgentDir, type ExtensionAPI, type ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { applyMultiplier, handledUsage, requestPricing, type PricingTarget } from "./request-pricing.ts";
 
@@ -473,10 +474,17 @@ export function readConfig(path: string): ConfigFile {
 /** Refuse to replace unreadable/malformed config; preserve unknown valid keys. */
 export function writeActive(path: string, active: boolean): boolean {
 	try {
-		const config: unknown = existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : {};
+		const target = lstatSync(path, { throwIfNoEntry: false }) ? realpathSync(path) : undefined;
+		const config: unknown = target ? JSON.parse(readFileSync(target, "utf8")) : {};
 		if (!isRecord(config)) return false;
 		mkdirSync(dirname(path), { recursive: true });
-		writeFileSync(path, `${JSON.stringify({ ...config, active }, null, 2)}\n`, "utf8");
+		const tmp = `${target ?? path}.${randomUUID()}.tmp`;
+		try {
+			writeFileSync(tmp, `${JSON.stringify({ ...config, active }, null, 2)}\n`, { flag: "wx", mode: 0o600 });
+			renameSync(tmp, target ?? path);
+		} finally {
+			rmSync(tmp, { force: true });
+		}
 		return true;
 	} catch {
 		return false;
